@@ -1,3 +1,4 @@
+﻿using System.Net;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -14,8 +15,16 @@ builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("JwtSet
 builder.Services.Configure<DbOperationSettings>(builder.Configuration.GetSection("DbOperation"));
 builder.Services.Configure<UserValidationSettings>(builder.Configuration.GetSection("UserValidation"));
 
-var jwt = builder.Configuration.GetSection("JwtSettings").Get<JwtSettings>() ?? throw new InvalidOperationException("JwtSettings missing.");
+var jwt = builder.Configuration.GetSection("JwtSettings").Get<JwtSettings>()
+          ?? throw new InvalidOperationException("JwtSettings missing.");
 var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Secret));
+
+/* ✅ IMPORTANT: Bind to LAN like UserManagement (HTTP only for dev) */
+builder.WebHost.ConfigureKestrel(options =>
+{
+    // Use ONE HTTP port for LAN (pick 2858 or 2859 — just be consistent)
+    options.Listen(IPAddress.Any, 2858);
+});
 
 builder.Services.AddAuthentication(options =>
 {
@@ -28,11 +37,8 @@ builder.Services.AddAuthentication(options =>
     {
         ValidateIssuerSigningKey = true,
         IssuerSigningKey = signingKey,
-
-        // Matches your UserManagement settings: issuer/audience not enforced (but still included in token)
         ValidateIssuer = false,
         ValidateAudience = false,
-
         ClockSkew = TimeSpan.Zero
     };
 });
@@ -71,7 +77,7 @@ if (builder.Configuration.GetValue<bool>("Swagger:Enabled"))
             In = ParameterLocation.Header,
             Name = "RefreshToken",
             Type = SecuritySchemeType.ApiKey,
-            Description = "RefreshToken header (optional). Used only when AccessToken is expired."
+            Description = "RefreshToken header (optional)."
         });
 
         c.AddSecurityRequirement(new OpenApiSecurityRequirement
@@ -87,7 +93,18 @@ if (builder.Configuration.GetValue<bool>("Swagger:Enabled"))
     });
 }
 
+/* ✅ CORS like UserManagement */
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("AllowAll", policy =>
+        policy.AllowAnyOrigin()
+              .AllowAnyMethod()
+              .AllowAnyHeader());
+});
+
 var app = builder.Build();
+
+app.UseCors("AllowAll"); // ✅ apply early
 
 if (builder.Configuration.GetValue<bool>("Swagger:Enabled"))
 {
@@ -95,11 +112,7 @@ if (builder.Configuration.GetValue<bool>("Swagger:Enabled"))
     app.UseSwaggerUI();
 }
 
-// IMPORTANT order:
-// 1) Refresh (optional) -> can rewrite Authorization header if token expired + refresh valid
-// 2) Authentication
-// 3) Optional user validation (DB)
-// 4) Authorization
+// Middleware order
 app.UseMiddleware<JwtRefreshMiddleware>();
 app.UseAuthentication();
 app.UseMiddleware<UserValidationMiddleware>();
